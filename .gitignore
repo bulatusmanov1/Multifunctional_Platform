@@ -1,0 +1,28 @@
+# Виртуальное окружение
+venv/
+
+# Кэш Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Данные для анализа текста
+Text_analysis/data/
+Text_analysis/bench/
+
+# Векторная база данных
+vector_db/
+
+# База данных SQLite
+LK_project.db
+*.db
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Системные файлы
+.DS_Store
+Thumbs.db
