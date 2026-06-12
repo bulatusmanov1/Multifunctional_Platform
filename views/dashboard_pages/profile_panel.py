@@ -1,24 +1,20 @@
 import flet as ft
-import random
 from datetime import datetime, timedelta
 
 try:
-    from db import CompanyDB
+    from db_projects import (
+        get_user_brief, get_user_skills, get_user_projects,
+        get_all_users_brief, aggregate_rating, gamma,
+        set_user_skill_claimed, add_user_skill, get_all_skills,
+        verified_breadth, peer_rating, get_project_skills,
+        get_project_members, get_user_tasks_in_project,
+    )
 except ImportError:
-    CompanyDB = None
-
-
-# Пул навыков компании (имитация — в реальности подгружается из БД)
-COMPANY_SKILLS_POOL = [
-    "Python", "Flet", "Docker", "Kubernetes", "SQL", "PostgreSQL", "MongoDB",
-    "JavaScript", "TypeScript", "React", "Vue.js", "Node.js",
-    "Machine Learning", "Deep Learning", "NLP", "Computer Vision",
-    "Linux", "Bash", "Git", "CI/CD", "AWS", "GCP", "Azure",
-    "Project Management", "Agile", "Scrum", "Jira",
-    "C++", "Rust", "Go", "Java", "Kotlin", "Swift",
-    "FastAPI", "Django", "Flask", "Spring", "REST API", "GraphQL",
-    "Redis", "Elasticsearch", "Kafka", "RabbitMQ", "Pandas", "NumPy",
-]
+    get_user_brief = get_user_skills = get_user_projects = None
+    get_all_users_brief = aggregate_rating = gamma = None
+    set_user_skill_claimed = add_user_skill = get_all_skills = None
+    verified_breadth = peer_rating = get_project_skills = None
+    get_project_members = get_user_tasks_in_project = None
 
 
 def fmt_date(d: datetime) -> str:
@@ -26,7 +22,6 @@ def fmt_date(d: datetime) -> str:
 
 
 class ProfilePanel(ft.Container):
-    """Всплывающая панель профиля пользователя."""
 
     PANEL_W = 820
     PANEL_H = 600
@@ -48,100 +43,74 @@ class ProfilePanel(ft.Container):
             offset=ft.Offset(0, 6),
         )
 
-        self.user = page.client_storage.get("user") or [
-            0, "—", "—", "Имя", "Фамилия",
-            datetime.now().isoformat(), "", "", "—", "user", "",
-        ]
-        # Отчество в БД пока нет — берём из client_storage если положено,
-        # иначе показываем заглушку.
-        self.patronymic = page.client_storage.get("patronymic") or "Маратович"
+        stored_user = page.client_storage.get("user")
+        self.user_id = stored_user[0] if stored_user else 0
+        self.user_data = get_user_brief(self.user_id) if get_user_brief else {}
 
-        # Фото (хранится только в памяти сессии)
+        self.patronymic = page.client_storage.get("patronymic") or ""
+
         self.photo_path = page.client_storage.get("photo_path") or None
 
-        # Мок-данные навыков и проектов
-        random.seed(self.user[0] if self.user[0] else 42)
-        self.user_skills = self._mock_skills()
-        self.user_projects = self._mock_projects()
+        self.user_skills = get_user_skills(self.user_id) if get_user_skills else []
+        self.user_projects = get_user_projects(self.user_id) if get_user_projects else []
 
-        # Состояние UI
         self.current_period = "month"
         self.hovered_skill = None
 
-        # FilePicker для смены фото
         self.file_picker = ft.FilePicker(on_result=self._photo_picked)
         if self.file_picker not in self.page.overlay:
             self.page.overlay.append(self.file_picker)
 
         self._build()
 
-    # =========================================================
-    # MOCK DATA
-    # =========================================================
-    def _mock_skills(self):
-        skills = []
-        chosen = random.sample(COMPANY_SKILLS_POOL, 6)
-        for name in chosen:
-            claimed = random.randint(35, 95)
-            verified = random.randint(0, claimed)
-            history = self._mock_history(verified, claimed)
-            skills.append({
-                "name": name,
-                "claimed": claimed,
-                "verified": verified,
-                "history": history,
-                "delta_month": random.randint(-4, 8),
-                "delta_quarter": random.randint(-8, 18),
-                "delta_year": random.randint(-12, 30),
-                "delta_all": history[-1][1] - history[0][1] if history else 0,
-            })
-        return skills
+    def _skill_history(self, skill_id):
+        conn = None
+        try:
+            import sqlite3
+            conn = sqlite3.connect("LK_project.db")
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute('''
+                SELECT ph.created_at AS dt, us.claimed_level - us.verified_level AS U
+                FROM project_history ph
+                JOIN projects p ON p.id = ph.project_id
+                JOIN project_skills ps ON ps.project_id = p.id AND ps.skill_id = ?
+                JOIN user_skills us ON us.user_id = ph.user_id AND us.skill_id = ?
+                WHERE ph.user_id = ?
+                  AND ph.change_type = 'skills_update'
+                ORDER BY ph.created_at
+            ''', (skill_id, skill_id, self.user_id)).fetchall()
+            if not rows:
+                return [(datetime.now() - timedelta(days=7), 0), (datetime.now(), 0)]
+            history = []
+            for r in rows:
+                dt = datetime.fromisoformat(r["dt"]) if r["dt"] else datetime.now()
+                history.append((dt, r["U"]))
+            return history
+        except Exception:
+            return [(datetime.now() - timedelta(days=7), 0), (datetime.now(), 0)]
+        finally:
+            if conn:
+                conn.close()
 
-    def _mock_history(self, end_value, cap):
-        """Имитация истории неверифицированной части по неделям."""
-        n = 24
+    def _skill_delta(self, skill, period):
+        history = skill.get("history")
+        if not history or len(history) < 2:
+            return 0
         now = datetime.now()
-        history = []
-        cur = max(0, end_value - random.randint(5, 25))
-        for i in range(n):
-            d = now - timedelta(weeks=(n - i))
-            cur += random.randint(-2, 4)
-            cur = max(0, min(cap, cur))
-            history.append((d, cur))
-        # подгоняем последний к фактическому
-        history[-1] = (now, end_value)
-        return history
+        if period == "month":
+            threshold = now - timedelta(days=30)
+        elif period == "quarter":
+            threshold = now - timedelta(days=90)
+        elif period == "year":
+            threshold = now - timedelta(days=365)
+        else:
+            return history[-1][1] - history[0][1]
 
-    def _mock_projects(self):
-        names = [
-            "Платформа аналитики", "Система рекомендаций",
-            "Мессенджер компании", "Документооборот NLP",
-            "Внутренняя CRM", "Корпоративный портал",
-        ]
-        projs = []
-        for i in range(min(4, len(names))):
-            start = datetime.now() - timedelta(days=random.randint(180, 700))
-            duration = random.randint(45, 240)
-            end = start + timedelta(days=duration)
-            failed = random.random() < 0.2
-            projs.append({
-                "name": names[i],
-                "annotation": "Краткое описание целей проекта и ожидаемых результатов команды.",
-                "participants": ["Иванов И.И.", "Петров П.П.", "Сидорова А.А.", "Кузнецов К.К."],
-                "start": start,
-                "end": end,
-                "duration": f"{duration} дн.",
-                "exit_reason": "Провал по оценке" if failed else "Завершение проекта",
-                "avg_rating": round(random.uniform(3.5 if failed else 6.0, 9.6), 2),
-                "used_skills": random.sample([s["name"] for s in self.user_skills], 3),
-                "supervisor_review": "Активное участие, своевременная сдача задач, "
-                                     "положительная динамика по компетенциям.",
-            })
-        return projs
+        past_vals = [v for d, v in history if d >= threshold]
+        if len(past_vals) < 2:
+            return 0
+        return past_vals[-1] - past_vals[0]
 
-    # =========================================================
-    # UI BUILDERS
-    # =========================================================
     def _build(self):
         self.tabs = ft.Tabs(
             selected_index=0,
@@ -172,9 +141,7 @@ class ProfilePanel(ft.Container):
             ],
         )
 
-    # ---------- header ----------
     def _header(self):
-        # Аватар
         self.avatar = ft.Stack(
             width=72, height=72,
             controls=[
@@ -204,8 +171,8 @@ class ProfilePanel(ft.Container):
         )
 
         full_name = " ".join(filter(None, [
-            (self.user[4] or "").strip(),
-            (self.user[3] or "").strip(),
+            (self.user_data.get("last_name") or "").strip(),
+            (self.user_data.get("first_name") or "").strip(),
             (self.patronymic or "").strip(),
         ]))
 
@@ -215,12 +182,12 @@ class ProfilePanel(ft.Container):
                 ft.Text(full_name or "Пользователь",
                         size=18, weight=ft.FontWeight.BOLD),
                 ft.Row(spacing=10, controls=[
-                    ft.Text(f"ID: {self.user[0]}", size=12,
+                    ft.Text(f"ID: {self.user_id}", size=12,
                             color=ft.colors.OUTLINE),
-                    ft.Text(f"Отдел: {self.user[8] or '—'}", size=12,
-                            color=ft.colors.OUTLINE),
-                    ft.Text(f"Уровень: {self.user[9]}", size=12,
-                            color=ft.colors.OUTLINE),
+                    ft.Text(f"Отдел: {self.user_data.get('department') or '—'}",
+                            size=12, color=ft.colors.OUTLINE),
+                    ft.Text(f"Уровень: {self.user_data.get('access_level') or 'user'}",
+                            size=12, color=ft.colors.OUTLINE),
                 ]),
             ],
         )
@@ -261,20 +228,19 @@ class ProfilePanel(ft.Container):
             ),
         )
 
-    # ---------- TAB: общая информация ----------
     def _general_tab(self):
         rows = [
-            ("ID", str(self.user[0])),
-            ("Логин", self.user[1]),
-            ("Имя", self.user[3] or "—"),
-            ("Фамилия", self.user[4] or "—"),
-            ("Отчество", self.patronymic),
-            ("Дата создания", str(self.user[5] or "—")),
-            ("Последний вход", str(self.user[6] or "—")),
-            ("Последний выход", str(self.user[7] or "—")),
-            ("Отдел", str(self.user[8] or "—")),
-            ("Уровень доступа", str(self.user[9] or "—")),
-            ("Ключ", str(self.user[10] or "—")),
+            ("ID", str(self.user_id)),
+            ("Логин", self.user_data.get("username", "—")),
+            ("Имя", self.user_data.get("first_name", "—")),
+            ("Фамилия", self.user_data.get("last_name", "—")),
+            ("Отчество", self.patronymic or "—"),
+            ("Дата создания", str(self.user_data.get("created_at", "—"))),
+            ("Последний вход", str(self.user_data.get("last_login", "—"))),
+            ("Последний выход", str(self.user_data.get("last_logout", "—"))),
+            ("Отдел", str(self.user_data.get("department", "—"))),
+            ("Уровень доступа", str(self.user_data.get("access_level", "—"))),
+            ("Ключ", str(self.user_data.get("key", "—"))),
         ]
         return ft.Column(
             scroll=ft.ScrollMode.AUTO, expand=True, spacing=6,
@@ -297,15 +263,18 @@ class ProfilePanel(ft.Container):
             ],
         )
 
-    # ---------- TAB: навыки ----------
     def _skills_tab(self):
-        # карточки навыков
+        enriched = []
+        for s in self.user_skills:
+            s_dict = dict(s)
+            s_dict["history"] = self._skill_history(s["skill_id"])
+            enriched.append(s_dict)
+
         self.skills_column = ft.Column(
             spacing=8, scroll=ft.ScrollMode.AUTO, expand=True,
-            controls=[self._skill_card(s) for s in self.user_skills],
+            controls=[self._skill_card(s) for s in enriched],
         )
 
-        # правая часть — график
         self.chart_panel = ft.Container(
             width=300,
             bgcolor=ft.colors.SURFACE_VARIANT,
@@ -320,7 +289,6 @@ class ProfilePanel(ft.Container):
             ),
         )
 
-        # Период
         self.period_segments = ft.SegmentedButton(
             selected={self.current_period},
             on_change=self._on_period_change,
@@ -371,11 +339,12 @@ class ProfilePanel(ft.Container):
         )
 
     def _skill_card(self, skill):
-        delta = self._get_delta(skill)
+        delta = self._skill_delta(skill, self.current_period)
         color = ft.colors.GREEN if delta >= 0 else ft.colors.RED
         sign = "+" if delta >= 0 else ""
 
-        ratio = skill["verified"] / 100
+        v_level = skill.get("verified_level", 0)
+        ratio = v_level / 100.0 if v_level else 0.0
         progress = ft.ProgressBar(
             value=ratio, width=None, expand=True, height=6,
             bar_height=6, color=ft.colors.PRIMARY,
@@ -393,7 +362,7 @@ class ProfilePanel(ft.Container):
                     ft.Row(
                         alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                         controls=[
-                            ft.Text(skill["name"],
+                            ft.Text(skill.get("skill_name", skill.get("name", "")),
                                     weight=ft.FontWeight.BOLD, size=14),
                             ft.Container(
                                 bgcolor=ft.colors.with_opacity(0.15, color),
@@ -410,11 +379,10 @@ class ProfilePanel(ft.Container):
                     ft.Row(
                         alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                         controls=[
-                            ft.Text(f"Заявлено: {skill['claimed']}",
+                            ft.Text(f"Заявлено: {skill.get('claimed_level', 0)}",
                                     size=12, color=ft.colors.OUTLINE),
-                            ft.Text(f"Подтверждено: {skill['verified']}",
-                                    size=12,
-                                    weight=ft.FontWeight.W_500),
+                            ft.Text(f"Подтверждено: {v_level}",
+                                    size=12, weight=ft.FontWeight.W_500),
                         ],
                     ),
                     progress,
@@ -423,23 +391,16 @@ class ProfilePanel(ft.Container):
         )
         return card
 
-    def _get_delta(self, skill):
-        return {
-            "month": skill["delta_month"],
-            "quarter": skill["delta_quarter"],
-            "year": skill["delta_year"],
-            "all": skill["delta_all"],
-        }.get(self.current_period, skill["delta_month"])
-
     def _on_period_change(self, e):
-        # SegmentedButton.selected — set
         sel = list(e.control.selected)
         if sel:
             self.current_period = sel[0]
-        # пересоздаём карточки
-        self.skills_column.controls = [
-            self._skill_card(s) for s in self.user_skills
-        ]
+        enriched = []
+        for s in self.user_skills:
+            s_dict = dict(s)
+            s_dict["history"] = self._skill_history(s["skill_id"])
+            enriched.append(s_dict)
+        self.skills_column.controls = [self._skill_card(s) for s in enriched]
         self.update()
 
     def _on_skill_hover(self, e, skill):
@@ -451,7 +412,7 @@ class ProfilePanel(ft.Container):
         if not self.hovered_skill:
             return
         s = self.hovered_skill
-        history = s["history"]
+        history = s.get("history", [])
 
         points = [
             ft.LineChartDataPoint(i, v) for i, (_, v) in enumerate(history)
@@ -466,11 +427,11 @@ class ProfilePanel(ft.Container):
             below_line_cutoff_y=0,
         )
 
-        max_val = max(v for _, v in history)
+        max_val = max(v for _, v in history) if history else 100
         chart = ft.LineChart(
             data_series=[line],
             min_y=0, max_y=max_val + 5,
-            min_x=0, max_x=len(history) - 1,
+            min_x=0, max_x=len(history) - 1 if len(history) > 1 else 1,
             border=ft.border.all(0, ft.colors.TRANSPARENT),
             horizontal_grid_lines=ft.ChartGridLines(
                 interval=max(10, max_val // 4),
@@ -480,10 +441,11 @@ class ProfilePanel(ft.Container):
             expand=True,
         )
 
+        skill_name = s.get("skill_name", s.get("name", ""))
         self.chart_panel.content = ft.Column(
             spacing=4,
             controls=[
-                ft.Text(f"Динамика «{s['name']}»",
+                ft.Text(f"Динамика «{skill_name}»",
                         size=12, weight=ft.FontWeight.BOLD),
                 ft.Text("Неверифицированная часть, история",
                         size=10, color=ft.colors.OUTLINE),
@@ -492,16 +454,15 @@ class ProfilePanel(ft.Container):
                     alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                     controls=[
                         ft.Text(fmt_date(history[0][0]), size=10,
-                                color=ft.colors.OUTLINE),
+                                color=ft.colors.OUTLINE) if history else ft.Text(""),
                         ft.Text(fmt_date(history[-1][0]), size=10,
-                                color=ft.colors.OUTLINE),
+                                color=ft.colors.OUTLINE) if history else ft.Text(""),
                     ],
                 ),
             ],
         )
         self.update()
 
-    # ---------- skill edit / add ----------
     def _open_edit_dialog(self, e):
         if not self.user_skills:
             return
@@ -509,36 +470,40 @@ class ProfilePanel(ft.Container):
         sliders = []
         chosen_name = ft.Ref[ft.Dropdown]()
 
-        # выбор навыка + слайдер
-        skill_names = [s["name"] for s in self.user_skills]
+        skill_names = [s["skill_name"] for s in self.user_skills]
         dd = ft.Dropdown(
             ref=chosen_name,
             value=skill_names[0],
             options=[ft.dropdown.Option(n) for n in skill_names],
         )
         slider = ft.Slider(
-            value=self.user_skills[0]["claimed"],
+            value=self.user_skills[0]["claimed_level"],
             min=0, max=100, divisions=100,
             label="{value}",
         )
 
         def on_change_skill(ev):
             for s in self.user_skills:
-                if s["name"] == dd.value:
-                    slider.value = s["claimed"]
+                if s["skill_name"] == dd.value:
+                    slider.value = s["claimed_level"]
                     slider.update()
                     break
         dd.on_change = on_change_skill
 
         def save(ev):
             for s in self.user_skills:
-                if s["name"] == dd.value:
-                    new_val = max(s["verified"], int(slider.value))
-                    s["claimed"] = new_val
+                if s["skill_name"] == dd.value:
+                    new_val = max(s["verified_level"], int(slider.value))
+                    if set_user_skill_claimed:
+                        set_user_skill_claimed(self.user_id, s["skill_id"], new_val)
+                    s["claimed_level"] = new_val
                     break
-            self.skills_column.controls = [
-                self._skill_card(s) for s in self.user_skills
-            ]
+            enriched = []
+            for s in self.user_skills:
+                s_dict = dict(s)
+                s_dict["history"] = self._skill_history(s["skill_id"])
+                enriched.append(s_dict)
+            self.skills_column.controls = [self._skill_card(s) for s in enriched]
             self.page.close(dlg)
             self.update()
 
@@ -567,8 +532,9 @@ class ProfilePanel(ft.Container):
         self.page.open(dlg)
 
     def _open_add_dialog(self, e):
-        existing = {s["name"] for s in self.user_skills}
-        available = [s for s in COMPANY_SKILLS_POOL if s not in existing]
+        existing_ids = {s["skill_id"] for s in self.user_skills}
+        all_skills = get_all_skills() if get_all_skills else []
+        available = [s for s in all_skills if s["id"] not in existing_ids]
 
         search_field = ft.TextField(
             label="Поиск навыка (семантический)",
@@ -578,40 +544,40 @@ class ProfilePanel(ft.Container):
         results_col = ft.Column(spacing=4, height=240,
                                 scroll=ft.ScrollMode.AUTO)
 
-        chosen = {"name": None}
+        chosen = {"skill": None}
 
         def render_results(query=""):
             q = query.strip().lower()
             results_col.controls.clear()
-            # имитация поиска по эмбеддингам — здесь подстрока
             if q:
                 ranked = sorted(
                     available,
                     key=lambda x: (
-                        0 if q in x.lower() else (1 if any(
-                            w.startswith(q) for w in x.lower().split()
+                        0 if q in x["name"].lower() else (1 if any(
+                            w.startswith(q) for w in x["name"].lower().split()
                         ) else 2),
-                        x,
+                        x["name"],
                     ),
                 )
             else:
                 ranked = available
-            for name in ranked[:30]:
+            for skill in ranked[:30]:
+                name = skill["name"]
                 results_col.controls.append(
                     ft.Container(
                         bgcolor=(ft.colors.PRIMARY_CONTAINER
-                                 if chosen["name"] == name
+                                 if chosen["skill"] and chosen["skill"]["id"] == skill["id"]
                                  else ft.colors.SURFACE_VARIANT),
                         border_radius=6,
                         padding=ft.Padding(8, 6, 8, 6),
                         content=ft.Text(name),
-                        on_click=lambda ev, n=name: select(n),
+                        on_click=lambda ev, s=skill: select(s),
                     )
                 )
             results_col.update()
 
-        def select(name):
-            chosen["name"] = name
+        def select(skill):
+            chosen["skill"] = skill
             render_results(search_field.value or "")
 
         search_field.on_change = lambda ev: render_results(search_field.value)
@@ -621,19 +587,18 @@ class ProfilePanel(ft.Container):
                            label="{value}")
 
         def save(ev):
-            if not chosen["name"]:
+            if not chosen["skill"]:
                 return
-            self.user_skills.append({
-                "name": chosen["name"],
-                "claimed": int(slider.value),
-                "verified": 0,
-                "history": self._mock_history(0, int(slider.value)),
-                "delta_month": 0, "delta_quarter": 0,
-                "delta_year": 0, "delta_all": 0,
-            })
-            self.skills_column.controls = [
-                self._skill_card(s) for s in self.user_skills
-            ]
+            if add_user_skill:
+                add_user_skill(self.user_id, chosen["skill"]["id"],
+                               int(slider.value))
+            self.user_skills = get_user_skills(self.user_id) if get_user_skills else []
+            enriched = []
+            for s in self.user_skills:
+                s_dict = dict(s)
+                s_dict["history"] = self._skill_history(s["skill_id"])
+                enriched.append(s_dict)
+            self.skills_column.controls = [self._skill_card(s) for s in enriched]
             self.page.close(dlg)
             self.update()
 
@@ -662,13 +627,9 @@ class ProfilePanel(ft.Container):
         )
         self.page.open(dlg)
 
-    # ---------- TAB: проекты ----------
     def _projects_tab(self):
-        avg_peer = (sum(p["avg_rating"] for p in self.user_projects)
-                    / max(1, len(self.user_projects)))
-        # γ = коэффициент стоимостной эффективности (B / sal)
-        # Без реальных данных — оценка
-        gamma = round(random.uniform(0.0015, 0.0085), 4)
+        my_rating = aggregate_rating(self.user_id) if aggregate_rating else 0.0
+        my_gamma = gamma(self.user_id) if gamma else 0.0
 
         header = ft.Container(
             bgcolor=ft.colors.PRIMARY_CONTAINER,
@@ -678,9 +639,9 @@ class ProfilePanel(ft.Container):
                 alignment=ft.MainAxisAlignment.SPACE_AROUND,
                 controls=[
                     self._stat_block("Средний рейтинг",
-                                     f"{avg_peer:.2f}", "от коллег"),
+                                     f"{my_rating:.2f}", "от коллег"),
                     self._stat_block("Коэффициент γ",
-                                     f"{gamma:.4f}",
+                                     f"{my_gamma:.4f}",
                                      "стоимостной эффективности"),
                 ],
             ),
@@ -713,8 +674,12 @@ class ProfilePanel(ft.Container):
         )
 
     def _project_card(self, p):
-        failed = p["exit_reason"] == "Провал по оценке"
+        failed = p.get("status") == "failed"
         badge_color = ft.colors.RED if failed else ft.colors.GREEN
+        exit_reason = "Провален" if failed else ("Завершён" if p.get("status") == "completed" else "Активен")
+
+        p_skills = get_project_skills(p["id"]) if get_project_skills else []
+        skill_names = [s["skill_name"] for s in p_skills]
 
         skills_chips = ft.Row(
             wrap=True, spacing=4, run_spacing=4,
@@ -724,9 +689,25 @@ class ProfilePanel(ft.Container):
                     border_radius=12,
                     padding=ft.Padding(8, 2, 8, 2),
                     content=ft.Text(s, size=11),
-                ) for s in p["used_skills"]
+                ) for s in skill_names
             ],
         )
+
+        members = get_project_members(p["id"]) if get_project_members else []
+        member_names = [f"{m.get('last_name', '')} {m.get('first_name', '')}".strip()
+                        for m in members]
+
+        started = p.get("started_at", "")
+        finished = p.get("finished_at", "")
+        if started:
+            try:
+                start_dt = datetime.fromisoformat(started)
+                end_dt = datetime.fromisoformat(finished) if finished else datetime.now()
+                duration = f"{(end_dt - start_dt).days} дн."
+            except Exception:
+                duration = "—"
+        else:
+            duration = "—"
 
         return ft.Container(
             bgcolor=ft.colors.SURFACE_VARIANT,
@@ -738,63 +719,71 @@ class ProfilePanel(ft.Container):
                     ft.Row(
                         alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                         controls=[
-                            ft.Text(p["name"],
+                            ft.Text(p.get("name", ""),
                                     weight=ft.FontWeight.BOLD, size=15),
                             ft.Container(
                                 bgcolor=ft.colors.with_opacity(0.15, badge_color),
                                 border_radius=6,
                                 padding=ft.Padding(8, 2, 8, 2),
-                                content=ft.Text(p["exit_reason"],
+                                content=ft.Text(exit_reason,
                                                 color=badge_color, size=11,
                                                 weight=ft.FontWeight.BOLD),
                             ),
                         ],
                     ),
-                    ft.Text(p["annotation"], size=12,
+                    ft.Text(p.get("annotation", ""), size=12,
                             color=ft.colors.ON_SURFACE_VARIANT),
                     ft.Row(
                         spacing=20, wrap=True,
                         controls=[
-                            ft.Text(f"📅 {fmt_date(p['start'])} — "
-                                    f"{fmt_date(p['end'])}", size=11),
-                            ft.Text(f"⏱ Участие: {p['duration']}",
-                                    size=11),
-                            ft.Text(f"⭐ Средняя оценка: {p['avg_rating']}",
-                                    size=11),
+                            ft.Text(f"📅 {started[:10] if started else '—'} — "
+                                    f"{finished[:10] if finished else '—'}", size=11),
+                            ft.Text(f"⏱ Участие: {duration}", size=11),
                         ],
                     ),
-                    ft.Text("Участники: " + ", ".join(p["participants"]),
+                    ft.Text("Участники: " + ", ".join(member_names),
                             size=11, color=ft.colors.OUTLINE),
-                    ft.Row([ft.Text("Использованные навыки:",
-                                    size=11, color=ft.colors.OUTLINE),
+                    ft.Row([ft.Text("Навыки проекта:", size=11, color=ft.colors.OUTLINE),
                             skills_chips]),
-                    ft.Container(
-                        bgcolor=ft.colors.with_opacity(0.08,
-                                                       ft.colors.SECONDARY),
-                        border_radius=6,
-                        padding=ft.Padding(8, 6, 8, 6),
-                        content=ft.Text(
-                            f"Отзыв руководителя: {p['supervisor_review']}",
-                            size=11, italic=True),
-                    ),
                 ],
             ),
         )
 
-    # ---------- TAB: рейтинг ----------
     def _rating_tab(self):
-        users = self._collect_company_users()
-        # Сортируем по рейтингу и по эффективности
-        by_rating = sorted(users, key=lambda u: u["rating"], reverse=True)
-        by_gamma = sorted(users, key=lambda u: u["gamma"], reverse=True)
+        users_data = get_all_users_brief() if get_all_users_brief else []
 
-        my_id = self.user[0]
+        enriched = []
+        for u in users_data:
+            uid = u["id"]
+            enriched.append({
+                "id": uid,
+                "first": u.get("first_name", ""),
+                "last": u.get("last_name", ""),
+                "patronymic": "",
+                "department": u.get("department", "—"),
+                "rating": aggregate_rating(uid) if aggregate_rating else 0.0,
+                "gamma": gamma(uid) if gamma else 0.0,
+            })
+
+        if not any(u["id"] == self.user_id for u in enriched):
+            enriched.append({
+                "id": self.user_id,
+                "first": self.user_data.get("first_name", ""),
+                "last": self.user_data.get("last_name", ""),
+                "patronymic": self.patronymic if self.patronymic != "—" else "",
+                "department": self.user_data.get("department", "—"),
+                "rating": aggregate_rating(self.user_id) if aggregate_rating else 0.0,
+                "gamma": gamma(self.user_id) if gamma else 0.0,
+            })
+
+        by_rating = sorted(enriched, key=lambda u: u["rating"], reverse=True)
+        by_gamma = sorted(enriched, key=lambda u: u["gamma"], reverse=True)
+
         my_rating_place = next(
-            (i + 1 for i, u in enumerate(by_rating) if u["id"] == my_id), "—")
+            (i + 1 for i, u in enumerate(by_rating) if u["id"] == self.user_id), "—")
         my_gamma_place = next(
-            (i + 1 for i, u in enumerate(by_gamma) if u["id"] == my_id), "—")
+            (i + 1 for i, u in enumerate(by_gamma) if u["id"] == self.user_id), "—")
 
-        # Верх — два числа
         top = ft.Container(
             bgcolor=ft.colors.PRIMARY_CONTAINER,
             border_radius=10,
@@ -804,15 +793,14 @@ class ProfilePanel(ft.Container):
                 controls=[
                     self._stat_block("Место по рейтингу",
                                      f"#{my_rating_place}",
-                                     f"из {len(users)}"),
+                                     f"из {len(enriched)}"),
                     self._stat_block("Место по эффективности",
                                      f"#{my_gamma_place}",
-                                     f"из {len(users)}"),
+                                     f"из {len(enriched)}"),
                 ],
             ),
         )
 
-        # Сортировки списков
         sort_state = {"rating": "rating_desc", "gamma": "gamma_desc"}
 
         col_rating = ft.Column(spacing=6, scroll=ft.ScrollMode.AUTO,
@@ -821,22 +809,20 @@ class ProfilePanel(ft.Container):
                               expand=True)
 
         def fill():
-            # rating
             rev = sort_state["rating"] == "rating_desc"
-            sorted_r = sorted(users, key=lambda u: u["rating"], reverse=rev)
+            sorted_r = sorted(enriched, key=lambda u: u["rating"], reverse=rev)
             col_rating.controls = [
                 self._user_rank_row(u, i + 1, value=u["rating"],
                                     fmt=lambda v: f"{v:.2f}",
-                                    me=u["id"] == my_id)
+                                    me=u["id"] == self.user_id)
                 for i, u in enumerate(sorted_r)
             ]
-            # gamma
             rev2 = sort_state["gamma"] == "gamma_desc"
-            sorted_g = sorted(users, key=lambda u: u["gamma"], reverse=rev2)
+            sorted_g = sorted(enriched, key=lambda u: u["gamma"], reverse=rev2)
             col_gamma.controls = [
                 self._user_rank_row(u, i + 1, value=u["gamma"],
                                     fmt=lambda v: f"{v:.4f}",
-                                    me=u["id"] == my_id)
+                                    me=u["id"] == self.user_id)
                 for i, u in enumerate(sorted_g)
             ]
             col_rating.update()
@@ -870,22 +856,7 @@ class ProfilePanel(ft.Container):
             ],
         )
 
-        # Заполняем сразу
-        # rating
-        sorted_r = by_rating
-        col_rating.controls = [
-            self._user_rank_row(u, i + 1, value=u["rating"],
-                                fmt=lambda v: f"{v:.2f}",
-                                me=u["id"] == my_id)
-            for i, u in enumerate(sorted_r)
-        ]
-        sorted_g = by_gamma
-        col_gamma.controls = [
-            self._user_rank_row(u, i + 1, value=u["gamma"],
-                                fmt=lambda v: f"{v:.4f}",
-                                me=u["id"] == my_id)
-            for i, u in enumerate(sorted_g)
-        ]
+        fill()
 
         return ft.Column(
             expand=True, spacing=12,
@@ -946,61 +917,6 @@ class ProfilePanel(ft.Container):
             ),
         )
 
-    def _collect_company_users(self):
-        users = []
-        try:
-            if CompanyDB and hasattr(CompanyDB, "get_all_users"):
-                real = CompanyDB.get_all_users() or []
-                for u in real:
-                    users.append({
-                        "id": u[0],
-                        "first": u[3] or "",
-                        "last": u[4] or "",
-                        "patronymic": "",
-                        "department": u[8] or "—",
-                        "rating": round(random.uniform(5.0, 9.6), 2),
-                        "gamma": round(random.uniform(0.001, 0.009), 4),
-                    })
-        except Exception:
-            pass
-
-        # Если БД не отдала ничего — генерим мок-набор
-        if not users:
-            mock_names = [
-                ("Иванов", "Иван", "Иванович", "Разработка"),
-                ("Петров", "Пётр", "Петрович", "Аналитика"),
-                ("Сидорова", "Анна", "Сергеевна", "HR"),
-                ("Кузнецов", "Дмитрий", "Олегович", "Разработка"),
-                ("Смирнова", "Мария", "Андреевна", "Дизайн"),
-                ("Васильев", "Алексей", "Игоревич", "DevOps"),
-                ("Морозова", "Елена", "Викторовна", "Менеджмент"),
-                ("Никитин", "Сергей", "Павлович", "Разработка"),
-            ]
-            for i, (l, f, p, d) in enumerate(mock_names, start=10):
-                users.append({
-                    "id": i, "first": f, "last": l, "patronymic": p,
-                    "department": d,
-                    "rating": round(random.uniform(5.0, 9.6), 2),
-                    "gamma": round(random.uniform(0.001, 0.009), 4),
-                })
-
-        # Гарантируем, что текущий пользователь есть в списке
-        my_id = self.user[0]
-        if not any(u["id"] == my_id for u in users):
-            users.append({
-                "id": my_id,
-                "first": self.user[3] or "",
-                "last": self.user[4] or "",
-                "patronymic": self.patronymic if self.patronymic != "—" else "",
-                "department": self.user[8] or "—",
-                "rating": round(random.uniform(5.0, 9.6), 2),
-                "gamma": round(random.uniform(0.001, 0.009), 4),
-            })
-        return users
-
-    # =========================================================
-    # ACTIONS
-    # =========================================================
     def _change_photo(self, e):
         self.file_picker.pick_files(
             allow_multiple=False,
@@ -1012,18 +928,17 @@ class ProfilePanel(ft.Container):
             path = e.files[0].path
             self.photo_path = path
             self.page.client_storage.set("photo_path", path)
-            # обновляем аватар в шапке
             self.avatar.controls[0].foreground_image_src = path
             self.update()
 
     def _exit(self, e):
         try:
             user = self.page.client_storage.get("user")
-            if CompanyDB and user:
+            if user:
+                from db import CompanyDB
                 CompanyDB.login_exit(user[1])
         except Exception:
             pass
-        # очищаем фото из памяти сессии
         try:
             self.page.client_storage.remove("photo_path")
         except Exception:
@@ -1031,8 +946,8 @@ class ProfilePanel(ft.Container):
         self.page.go("/login")
 
     def _initials(self):
-        f = (self.user[3] or "").strip()
-        l = (self.user[4] or "").strip()
+        f = (self.user_data.get("first_name") or "").strip()
+        l = (self.user_data.get("last_name") or "").strip()
         s = ""
         if f:
             s += f[0].upper()

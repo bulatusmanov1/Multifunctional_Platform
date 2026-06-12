@@ -12,10 +12,6 @@ def fmt_date(s):
     except Exception:
         return str(s)[:10]
 
-
-# =========================================================
-#  Корневая вьюшка маршрута /dashboard/projects
-# =========================================================
 class ProjectsView(ft.Column):
     def __init__(self, page: ft.Page):
         super().__init__()
@@ -31,7 +27,6 @@ class ProjectsView(ft.Column):
         self.role = user[9] if user else "user"
         self.is_master = self.role in ("admin", "master")
 
-        # «Стек страниц» — внутренняя навигация
         self.stack_state = "tabs"  # tabs | project | colleague
         self.current_project_id = None
         self.current_user_id = None
@@ -40,7 +35,6 @@ class ProjectsView(ft.Column):
         self.body = ft.Container(expand=True)
         self._build_root()
 
-    # -------- основной шаблон --------
     def _build_root(self):
         self.controls.clear()
         self.controls.append(self.body)
@@ -92,7 +86,6 @@ class ProjectsView(ft.Column):
             self.stack_state = "tabs"
         self._render()
 
-    # -------- страница с тремя плашками --------
     def _build_tabs_page(self):
         tabs = [
             ft.Tab(text="Мои проекты",
@@ -338,9 +331,6 @@ class ProjectsView(ft.Column):
         self.page.open(dlg)
 
 
-# =========================================================
-#  Страница ОДНОГО проекта
-# =========================================================
 class ProjectDetailView(ft.Column):
     def __init__(self, page, project_id, on_back, on_open_user):
         super().__init__()
@@ -423,7 +413,6 @@ class ProjectDetailView(ft.Column):
         )
         self.page.open(dlg)
 
-    # ---------- верхняя панель ----------
     def _top_bar(self):
         return ft.Row([
             ft.IconButton(ft.icons.ARROW_BACK,
@@ -432,7 +421,6 @@ class ProjectDetailView(ft.Column):
                      color=ft.colors.OUTLINE, size=12),
         ])
 
-    # ---------- шапка ----------
     def _header_block(self):
         p = self.project
         status_color = {
@@ -486,7 +474,6 @@ class ProjectDetailView(ft.Column):
             ]),
         )
 
-    # ---------- требуемые навыки ----------
     def _skills_block(self):
         skills = dbp.get_project_skills(self.project_id)
         members = dbp.get_project_members(self.project_id)
@@ -494,7 +481,6 @@ class ProjectDetailView(ft.Column):
 
         rows = []
         for ps in skills:
-            # сколько участников владеют навыком на нужном уровне
             count = 0
             for uid in active_member_ids:
                 us = dbp.get_user_skills(uid)
@@ -542,7 +528,6 @@ class ProjectDetailView(ft.Column):
             *rows,
         ])
 
-    # ---------- участники ----------
     def _members_block(self):
         members = dbp.get_project_members(self.project_id)
         cards = []
@@ -676,7 +661,6 @@ class ProjectDetailView(ft.Column):
         self._build()
         self.update()
 
-    # ---------- задачи выбранного пользователя ----------
     def _tasks_block(self):
         if not self.selected_user_for_tasks:
             return ft.Container(
@@ -773,7 +757,6 @@ class ProjectDetailView(ft.Column):
             ]),
         )
 
-    # ---------- мастер-панель ----------
     def _master_panel(self):
         return ft.Container(
             bgcolor=ft.colors.with_opacity(0.05, ft.colors.SECONDARY),
@@ -807,7 +790,6 @@ class ProjectDetailView(ft.Column):
             ]),
         )
 
-    # ---------- диалоги мастера ----------
     def _open_edit_dialog(self, e):
         p = self.project
         name = ft.TextField(label="Название", value=p["name"])
@@ -1130,9 +1112,6 @@ class ProjectDetailView(ft.Column):
         self.page.open(dlg)
 
 
-# =========================================================
-#  Биржа сотрудников
-# =========================================================
 class ExchangeTab(ft.Column):
     def __init__(self, page, on_open_user):
         super().__init__()
@@ -1201,7 +1180,6 @@ class ExchangeTab(ft.Column):
             users = [u for u in users
                        if u["access_level"] == self.role_dd.value]
 
-        # рейтинги
         for u in users:
             u["rating"] = dbp.get_user_avg_rating(u["id"])
 
@@ -1258,9 +1236,6 @@ class ExchangeTab(ft.Column):
         )
 
 
-# =========================================================
-#  Профиль коллеги (read-only) после клика в Бирже
-# =========================================================
 class ColleagueProfileView(ft.Column):
     def __init__(self, page, user_id, on_back):
         super().__init__()
@@ -1278,14 +1253,12 @@ class ColleagueProfileView(ft.Column):
             return
         skills = dbp.get_user_skills(self.user_id)
         rating = dbp.get_user_avg_rating(self.user_id)
-        # γ — упрощённая
         if skills:
             avg_v = sum(s["verified_level"] for s in skills) / len(skills)
         else:
             avg_v = 0
         gamma = avg_v / 100.0
 
-        # Проекты пользователя
         projects = dbp.get_user_projects(self.user_id)
 
         full = " ".join(filter(None,

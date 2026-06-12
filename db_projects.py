@@ -1,7 +1,3 @@
-"""
-Модуль работы с проектами, навыками, задачами и алгоритмами формирования команд.
-Опирается на формальную модель из диплома (формулы 1-15).
-"""
 import sqlite3
 import random
 import math
@@ -11,136 +7,26 @@ from itertools import combinations
 
 DB_PATH = "LK_project.db"
 
-DELTA = 2.0       # базовый шаг
-ALPHA = 3.0       # мультипликатор штрафа
-THETA = 0.4       # порог переоценки
-T_0 = 4           # базовый период (нед.)
+DELTA = 2.0
+ALPHA = 3.0
+THETA = 0.4
+T_0 = 4
 EPS = 0.1
 
-# Рейтинг (формула 7)
 W_PEER = 0.4
 W_MANAGER = 0.6
-SELF_CONS_THRESHOLD = 10  # порог |C_k - r_k| для бонуса
+SELF_CONS_THRESHOLD = 10
 
-# Формирование команды
 LAMBDA = 0.3
 BETA1, BETA2, BETA3 = 0.6, 0.25, 0.15
 
 
-# =========================================================
-#  Базовое подключение
-# =========================================================
 def get_conn():
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     return conn
 
 
-# =========================================================
-#  Инициализация таблиц
-# =========================================================
-def init_db():
-    conn = get_conn()
-    c = conn.cursor()
-
-    c.execute('''CREATE TABLE IF NOT EXISTS projects (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        number TEXT,
-        name TEXT NOT NULL,
-        annotation TEXT,
-        description TEXT,
-        created_at TEXT,
-        started_at TEXT,
-        finished_at TEXT,
-        status TEXT DEFAULT 'active',
-        max_team_size INTEGER DEFAULT 8,
-        budget_max REAL DEFAULT 0,
-        creator_id INTEGER
-    )''')
-
-    c.execute('''CREATE TABLE IF NOT EXISTS skills (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        name TEXT UNIQUE NOT NULL,
-        category TEXT
-    )''')
-
-    c.execute('''CREATE TABLE IF NOT EXISTS project_skills (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        project_id INTEGER,
-        skill_id INTEGER,
-        required_level INTEGER,
-        weight REAL DEFAULT 1.0,
-        required_count INTEGER DEFAULT 1
-    )''')
-
-    c.execute('''CREATE TABLE IF NOT EXISTS user_skills (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id INTEGER,
-        skill_id INTEGER,
-        claimed_level INTEGER DEFAULT 0,
-        verified_level INTEGER DEFAULT 0,
-        UNIQUE(user_id, skill_id)
-    )''')
-
-    c.execute('''CREATE TABLE IF NOT EXISTS project_members (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        project_id INTEGER,
-        user_id INTEGER,
-        role TEXT,
-        joined_at TEXT,
-        left_at TEXT,
-        exit_reason TEXT,
-        status TEXT DEFAULT 'busy'
-    )''')
-
-    c.execute('''CREATE TABLE IF NOT EXISTS tasks (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        project_id INTEGER,
-        assignee_id INTEGER,
-        creator_id INTEGER,
-        title TEXT NOT NULL,
-        description TEXT,
-        status TEXT DEFAULT 'open',
-        created_at TEXT,
-        deadline TEXT,
-        completed_at TEXT
-    )''')
-
-    c.execute('''CREATE TABLE IF NOT EXISTS task_comments (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        task_id INTEGER,
-        user_id INTEGER,
-        content TEXT,
-        created_at TEXT
-    )''')
-
-    c.execute('''CREATE TABLE IF NOT EXISTS evaluations (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        project_id INTEGER,
-        evaluator_id INTEGER,
-        evaluated_id INTEGER,
-        rating REAL,
-        comment TEXT,
-        eval_type TEXT DEFAULT 'peer',
-        created_at TEXT
-    )''')
-
-    c.execute('''CREATE TABLE IF NOT EXISTS project_history (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        project_id INTEGER,
-        user_id INTEGER,
-        change_type TEXT,
-        description TEXT,
-        created_at TEXT
-    )''')
-
-    conn.commit()
-    conn.close()
-
-
-# =========================================================
-#  Демо-данные при первом запуске
-# =========================================================
 DEFAULT_SKILLS = [
     ("Python", "Backend"), ("Flet", "UI"), ("Docker", "DevOps"),
     ("Kubernetes", "DevOps"), ("SQL", "Backend"), ("PostgreSQL", "Backend"),
@@ -158,25 +44,21 @@ def seed_if_empty():
     conn = get_conn()
     c = conn.cursor()
 
-    # Скиллы
     if c.execute("SELECT COUNT(*) FROM skills").fetchone()[0] == 0:
         for n, cat in DEFAULT_SKILLS:
             c.execute("INSERT INTO skills (name, category) VALUES (?, ?)", (n, cat))
 
-    # Если проекты уже есть — выходим
     if c.execute("SELECT COUNT(*) FROM projects").fetchone()[0] > 0:
         conn.commit()
         conn.close()
         return
 
-    # Берём всех пользователей
     users = c.execute("SELECT id, first_name, last_name FROM users").fetchall()
     if not users:
         conn.commit()
         conn.close()
         return
 
-    # Назначаем случайные навыки пользователям
     skill_ids = [r["id"] for r in c.execute("SELECT id FROM skills").fetchall()]
     rnd = random.Random(42)
     for u in users:
@@ -190,8 +72,11 @@ def seed_if_empty():
                 "VALUES (?, ?, ?, ?)",
                 (u["id"], sid, claimed, verified),
             )
+        c.execute(
+            "UPDATE users SET salary = ? WHERE id = ?",
+            (rnd.randint(60000, 250000), u["id"]),
+        )
 
-    # Демо-проекты
     demo = [
         ("Платформа аналитики KPI",
          "Разработка дашборда KPI для C-уровня с realtime-обновлениями.",
@@ -222,7 +107,6 @@ def seed_if_empty():
         )
         pid = c.lastrowid
 
-        # Требования по навыкам
         proj_skills = rnd.sample(skill_ids, 4)
         weights = [rnd.uniform(0.5, 1.0) for _ in proj_skills]
         wsum = sum(weights)
@@ -234,7 +118,6 @@ def seed_if_empty():
                 (pid, sid, rnd.randint(40, 85), w / wsum, rnd.randint(1, 2)),
             )
 
-        # Участники
         members_pool = rnd.sample(users, min(team_size, len(users)))
         roles = ["Lead", "Backend", "Frontend", "DevOps", "Analyst",
                  "QA", "Designer", "Manager"]
@@ -247,7 +130,6 @@ def seed_if_empty():
                  rnd.choice(["busy", "free"])),
             )
 
-        # Задачи
         for k in range(rnd.randint(3, 6)):
             assignee = rnd.choice(members_pool)
             c.execute(
@@ -273,7 +155,6 @@ def seed_if_empty():
                      datetime.now().isoformat()),
                 )
 
-        # История
         c.execute(
             "INSERT INTO project_history "
             "(project_id, user_id, change_type, description, created_at) "
@@ -282,7 +163,6 @@ def seed_if_empty():
              started.isoformat()),
         )
 
-        # Несколько оценок
         for evaluated in members_pool[:2]:
             for evaluator in members_pool[:3]:
                 if evaluator["id"] == evaluated["id"]:
@@ -300,9 +180,6 @@ def seed_if_empty():
     conn.close()
 
 
-# =========================================================
-#  CRUD
-# =========================================================
 def get_user_projects(user_id):
     conn = get_conn()
     rows = conn.execute('''
@@ -469,11 +346,9 @@ def add_evaluation(project_id, evaluator_id, evaluated_id, rating,
 
 def create_project(name, annotation, description, max_team, budget,
                     creator_id, skills_specs):
-    """skills_specs: list of dicts {skill_id, required_level, weight, required_count}"""
     conn = get_conn()
     cur = conn.cursor()
     now = datetime.now().isoformat()
-    # Номер проекта
     cnt = cur.execute("SELECT COUNT(*) FROM projects").fetchone()[0] + 1
     number = f"PRJ-{1000 + cnt}"
     cur.execute(
@@ -544,7 +419,8 @@ def get_all_skills():
 def get_user_skills(user_id):
     conn = get_conn()
     rows = conn.execute('''
-        SELECT us.*, s.name AS skill_name FROM user_skills us
+        SELECT us.*, s.name AS skill_name, s.category
+        FROM user_skills us
         JOIN skills s ON s.id = us.skill_id
         WHERE us.user_id = ?
     ''', (user_id,)).fetchall()
@@ -552,21 +428,54 @@ def get_user_skills(user_id):
     return [dict(r) for r in rows]
 
 
-# =========================================================
-#  Зарплата (ЗАГЛУШКА — детерминированный random)
-# =========================================================
 def get_user_salary(user_id):
-    """ЗАГЛУШКА. Заменить на поле в users или отдельную таблицу.
-    Детерминированный random привязан к user_id."""
-    rnd = random.Random(f"salary_{user_id}")
-    return rnd.randint(60_000, 250_000)
+    conn = get_conn()
+    row = conn.execute(
+        "SELECT salary FROM users WHERE id = ?", (user_id,)
+    ).fetchone()
+    conn.close()
+    if row and row["salary"] is not None:
+        return float(row["salary"])
+    return 80000.0
 
 
-# =========================================================
-#  Стоимостная эффективность γ (формулы 8-9 диплома)
-# =========================================================
+def set_user_skill_claimed(user_id, skill_id, claimed_level):
+    conn = get_conn()
+    existing = conn.execute(
+        "SELECT id, verified_level FROM user_skills "
+        "WHERE user_id = ? AND skill_id = ?",
+        (user_id, skill_id)
+    ).fetchone()
+    if existing:
+        verified = existing["verified_level"]
+        new_claimed = max(verified, int(claimed_level))
+        conn.execute(
+            "UPDATE user_skills SET claimed_level = ? WHERE id = ?",
+            (new_claimed, existing["id"])
+        )
+    else:
+        conn.execute(
+            "INSERT INTO user_skills (user_id, skill_id, claimed_level, verified_level) "
+            "VALUES (?, ?, ?, 0)",
+            (user_id, skill_id, int(claimed_level))
+        )
+    conn.commit()
+    conn.close()
+
+
+def add_user_skill(user_id, skill_id, claimed_level):
+    conn = get_conn()
+    conn.execute(
+        "INSERT OR IGNORE INTO user_skills "
+        "(user_id, skill_id, claimed_level, verified_level) "
+        "VALUES (?, ?, ?, 0)",
+        (user_id, skill_id, int(claimed_level))
+    )
+    conn.commit()
+    conn.close()
+
+
 def verified_breadth(user_id):
-    """B(e) — средний верифицированный уровень по S+(e) (формула 8)."""
     skills = get_user_skills(user_id)
     nonzero = [s for s in skills if s["claimed_level"] > 0]
     if not nonzero:
@@ -575,7 +484,6 @@ def verified_breadth(user_id):
 
 
 def gamma(user_id):
-    """γ(e) = B(e)/sal(e) — формула (9)."""
     sal = get_user_salary(user_id)
     if sal <= 0:
         return 0.0
@@ -583,17 +491,12 @@ def gamma(user_id):
 
 
 def gamma_max_company():
-    """Максимум γ по всей компании — для нормировки в SCORE."""
     users = get_all_users_brief()
     g = max((gamma(u["id"]) for u in users), default=0.0)
     return g if g > 0 else 1e-9
 
 
-# =========================================================
-#  Рейтинг R(e) — формула (7) диплома
-# =========================================================
 def peer_rating(user_id):
-    """R_p(e) — пиринговый рейтинг."""
     conn = get_conn()
     row = conn.execute(
         "SELECT AVG(rating) AS r FROM evaluations "
@@ -605,7 +508,6 @@ def peer_rating(user_id):
 
 
 def manager_rating(user_id):
-    """R_m(e) — рейтинг от руководителей."""
     conn = get_conn()
     row = conn.execute(
         "SELECT AVG(rating) AS r FROM evaluations "
@@ -617,8 +519,6 @@ def manager_rating(user_id):
 
 
 def self_consistency_bonus(user_id):
-    """w_s(e) ∈ {0, 0.5} — бонус самосогласованности.
-    +0.5 если среднее |C_k(e) - r_k(p)| ≤ 10 по навыкам в проектах."""
     conn = get_conn()
     rows = conn.execute('''
         SELECT us.claimed_level AS C_k, ps.required_level AS r_k
@@ -637,14 +537,12 @@ def self_consistency_bonus(user_id):
 
 
 def aggregate_rating(user_id):
-    """R(e) — формула (7): min(10, w_p·R_p + w_m·R_m + w_s)."""
     return min(10.0,
                W_PEER * peer_rating(user_id) +
                W_MANAGER * manager_rating(user_id) +
                self_consistency_bonus(user_id))
 
 
-# Backward-compat alias (используется в старом коде)
 def get_user_avg_rating(user_id):
     return aggregate_rating(user_id)
 
@@ -668,16 +566,12 @@ def get_user_brief(user_id):
     return dict(row) if row else None
 
 
-# =========================================================
-#  Алгоритмы (раздел VI диплома)
-# =========================================================
 def _user_skills_dict(user_id):
     return {s["skill_id"]: s for s in get_user_skills(user_id)}
 
 
 def coverage(team_user_ids, project_skills_data, lambda_=0.3,
               user_skills_cache=None):
-    """COV*(T,p) - формулы (8)-(10) диплома."""
     if not team_user_ids or not project_skills_data:
         return 0.0
     cache = user_skills_cache or {}
@@ -695,7 +589,6 @@ def coverage(team_user_ids, project_skills_data, lambda_=0.3,
         count_k = len(members_with_skill)
         cov_k = min(1.0, count_k / nk)
 
-        # u_k - доля неверифицированной части
         if count_k > 0:
             sum_c = sum(m["claimed_level"] for m in members_with_skill)
             sum_u = sum(m["claimed_level"] - m["verified_level"]
@@ -708,7 +601,6 @@ def coverage(team_user_ids, project_skills_data, lambda_=0.3,
 
 
 def shapley_values(team, project_skills_data, lambda_=0.3):
-    """φ_e для команды (формула 12). Точная для |T|<=10, иначе сэмпл."""
     n = len(team)
     if n == 0:
         return {}
@@ -716,7 +608,6 @@ def shapley_values(team, project_skills_data, lambda_=0.3):
     values = {uid: 0.0 for uid in team}
 
     if n <= 10:
-        # Точный перебор
         for e in team:
             others = [u for u in team if u != e]
             for k in range(len(others) + 1):
@@ -729,7 +620,6 @@ def shapley_values(team, project_skills_data, lambda_=0.3):
                                           lambda_, cache)
                     values[e] += weight * (v_with - v_without)
     else:
-        # Сэмплирующая аппроксимация Castro et al. (b18)
         ITERS = 200
         rnd = random.Random(0)
         for _ in range(ITERS):
@@ -748,7 +638,6 @@ def shapley_values(team, project_skills_data, lambda_=0.3):
 def team_score(team_user_ids, project_skills_data,
                beta1=BETA1, beta2=BETA2, beta3=BETA3,
                lambda_=LAMBDA, gamma_max=None):
-    """SCORE(T,p) — формула (13) диплома, теперь корректно."""
     if not team_user_ids:
         return 0.0
     cov = coverage(team_user_ids, project_skills_data, lambda_)
@@ -762,10 +651,6 @@ def team_score(team_user_ids, project_skills_data,
 
 
 def form_team_greedy(project_id, max_team=None, algorithm="greedy_local"):
-    """
-    Формирование команды (раздел VI диплома). Возвращает топ-3 кандидата.
-    algorithm: 'greedy', 'greedy_local', 'max_shapley', 'cost_effective'
-    """
     project = get_project(project_id)
     if not project:
         return []
@@ -776,7 +661,6 @@ def form_team_greedy(project_id, max_team=None, algorithm="greedy_local"):
     max_team = max_team or project["max_team_size"] or 8
     candidates = [u["id"] for u in get_all_users_brief()]
 
-    # Кэш навыков
     cache = {uid: _user_skills_dict(uid) for uid in candidates}
 
     def score(team):
@@ -784,7 +668,6 @@ def form_team_greedy(project_id, max_team=None, algorithm="greedy_local"):
 
     teams = []
 
-    # === Жадное покрытие ===
     def greedy_cover():
         team = []
         avail = list(candidates)
@@ -808,7 +691,6 @@ def form_team_greedy(project_id, max_team=None, algorithm="greedy_local"):
     base = greedy_cover()
     teams.append(("Жадное покрытие", base[:]))
 
-    # === + локальная оптимизация ===
     if algorithm in ("greedy_local", "max_shapley", "cost_effective"):
         improved = base[:]
         for _ in range(50):
@@ -830,9 +712,7 @@ def form_team_greedy(project_id, max_team=None, algorithm="greedy_local"):
                 break
         teams.append(("Жадное + лок. оптимизация", improved))
 
-    # === По Шепли ===
     if algorithm == "max_shapley":
-        # Сортируем кандидатов по их вкладу при добавлении к стартовой команде
         team = []
         avail = list(candidates)
         while len(team) < max_team and avail:
@@ -849,9 +729,7 @@ def form_team_greedy(project_id, max_team=None, algorithm="greedy_local"):
                 break
         teams.append(("Максимизация Шепли", team))
 
-    # === По стоимости ===
     if algorithm == "cost_effective":
-        # Среди покрывающих максимизируем средний γ
         avail = sorted(candidates,
                        key=lambda uid: -sum(
                            cache[uid][s]["verified_level"]
@@ -865,7 +743,6 @@ def form_team_greedy(project_id, max_team=None, algorithm="greedy_local"):
                 break
         teams.append(("Стоимостная эффективность", team))
 
-    # Сортируем по SCORE и возвращаем топ-3
     enriched = []
     for name, t in teams:
         if not t:
@@ -880,7 +757,6 @@ def form_team_greedy(project_id, max_team=None, algorithm="greedy_local"):
 
 
 def project_similarity(project_id, top_k=5):
-    """Косинус по векторам требований проектов (упрощение формулы 15)."""
     cur = get_project_skills(project_id)
     if not cur:
         return []
@@ -903,11 +779,8 @@ def project_similarity(project_id, top_k=5):
     sims.sort(key=lambda x: -x[1])
     return sims[:top_k]
 
-# =========================================================
-#  Динамика навыков (формулы 4-7 диплома)
-# =========================================================
+
 def _project_difficulty_sigma(project_skills_data):
-    """σ(p) — формула (5)."""
     if not project_skills_data:
         return 0.0
     return sum(ps["required_level"] for ps in project_skills_data) / \
@@ -915,7 +788,6 @@ def _project_difficulty_sigma(project_skills_data):
 
 
 def _project_duration_tau(weeks):
-    """τ(p) — формула (6)."""
     if weeks <= 0:
         return EPS
     return min(2.0, max(EPS, 1.0 + math.log(weeks / T_0, T_0)))
@@ -944,13 +816,11 @@ def _upsert_user_skill(user_id, skill_id, claimed, verified):
 
 
 def update_skills_after_project(project_id, success, current_user_id):
-    """Обновление V_k и C_k всех активных участников по формулам (4)-(7)."""
     project = get_project(project_id)
     psd = get_project_skills(project_id)
     if not project or not psd:
         return
 
-    # Длительность проекта в неделях
     try:
         t_start = datetime.fromisoformat(project["started_at"])
         weeks = max(0.5, (datetime.now() - t_start).days / 7.0)
@@ -977,16 +847,13 @@ def update_skills_after_project(project_id, success, current_user_id):
             U_k = max(0, C_k - V_k)
 
             if success:
-                # Формулы (4)-(5)
                 sgn = 1 if r_k > V_k else (-1 if r_k < V_k else 0)
                 C_new = max(V_k, C_k + base * sgn)
                 V_new = max(V_k, r_k)
             else:
-                # Случай 3 (формула 7) — переоценка
                 if U_k > THETA * max(C_k, 1) and r_k > V_k:
                     C_new = max(V_k, C_k - ALPHA * base)
                 else:
-                    # Случай 2 (формула 6)
                     C_new = max(V_k, C_k - base)
                 V_new = V_k
 
@@ -999,7 +866,6 @@ def update_skills_after_project(project_id, success, current_user_id):
 
 
 def close_project(project_id, success, current_user_id):
-    """Закрыть проект и применить формулы динамики навыков."""
     conn = get_conn()
     status = "completed" if success else "failed"
     conn.execute(
